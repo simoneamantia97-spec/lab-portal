@@ -404,6 +404,16 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
 .student-mode #new-btn,.student-mode .booking-del,.student-mode .bk-delete-btn,.student-mode .req-cancel{display:none!important}
 .student-access-note{flex-shrink:0;margin:14px 28px 0;padding:10px 14px;background:#eaf2ff;border:1px solid #c8dbff;border-radius:8px;font-size:12px;color:#24509a}
 @media(max-width:768px){.student-access-note{margin:12px 14px 0}}
+.booking-item-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-self:flex-start}
+.booking-edit-btn,.booking-edit-request{font-size:11px;padding:5px 8px;white-space:nowrap}
+.booking-item{flex-wrap:wrap}.booking-info{min-width:0;flex:1 1 145px}
+.booking-time-fields{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.booking-time-help{font-size:13px;line-height:1.6;color:var(--text-gray);margin:14px 0}
+#booking-time-error{font-size:13px;line-height:1.6;color:#ae3434;min-height:20px}
+#booking-time-form{max-height:90dvh;overflow-y:auto}
+#booking-time-form button:disabled{opacity:.6;cursor:wait}
+.student-mode .booking-edit-btn,.student-mode .booking-edit-request{display:none!important}
+@media(max-width:420px){.booking-time-fields{gap:10px}#booking-time-form{padding:24px 18px}.booking-item-actions{width:100%}}
 </style>
 </head>
 <body>
@@ -728,6 +738,21 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
 <div class="toast" id="toast"></div>
 <div class="cal-tooltip" id="cal-tooltip"></div>
 
+<div class="modal-overlay" id="booking-time-modal" style="display:none;z-index:600">
+ <form class="modal" id="booking-time-form" role="dialog" aria-modal="true" aria-labelledby="booking-time-title">
+  <button class="modal-close" type="button" id="booking-time-close" aria-label="Chiudi">×</button>
+  <h3 id="booking-time-title">Modifica orario della prenotazione</h3>
+  <p class="modal-sub" id="booking-time-info"></p>
+  <p class="booking-time-help" id="booking-time-help"></p>
+  <div class="booking-time-fields">
+   <div class="field"><label id="booking-time-start-label" for="booking-time-start">Ora di inizio</label><input id="booking-time-start" type="time" step="60" required></div>
+   <div class="field"><label id="booking-time-end-label" for="booking-time-end">Ora di fine</label><input id="booking-time-end" type="time" step="60" required></div>
+  </div>
+  <p id="booking-time-error" role="status" aria-live="polite"></p>
+  <div class="modal-actions"><button class="btn btn-ghost" id="booking-time-cancel" type="button">Annulla</button><button class="btn btn-primary" id="booking-time-save" type="submit">Salva orario</button></div>
+ </form>
+</div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script>
 const FB='https://lab-tm-18995-default-rtdb.europe-west1.firebasedatabase.app';
@@ -798,6 +823,221 @@ function getMachineByID(id){return MACHINES.find(m=>m.id===id)||MACHINES[0]}
 function machineName(m){return (currentLang==='en'&&m.nameEn)?m.nameEn:m.name;}
 function machineGroupLabel(g){return (currentLang==='en'&&g.labelEn)?g.labelEn:g.label;}
 function colorClass(idx){return `m${idx%9}`}
+
+// Calendar data is authoritative; all booking writes use conditional month updates.
+let bookingTimeEdit=null, bookingTimeBusy=false, bookingCreateBusy=false;
+const BOOKING_EDIT_TEXT={
+ it:{edit:'Modifica orario',title:'Modifica orario della prenotazione',start:'Ora di inizio',end:'Ora di fine',save:'Salva orario',cancel:'Annulla',saving:'Verifica disponibilità e salvataggio…',saved:'Orario della prenotazione aggiornato',error:'Salvataggio non confermato. Controlla la connessione, aggiorna il calendario e riprova.',changed:'La prenotazione è stata modificata o eliminata. Chiudi questa finestra e riaprila dal calendario aggiornato.',denied:'Puoi modificare soltanto una tua prenotazione.',invalid:'Inserisci orari validi: la fine deve essere successiva all’inizio.',busy:'Il calendario è stato aggiornato più volte. Riprova tra qualche istante.',sync:'Il calendario è aggiornato, ma alcune notifiche non sono state sincronizzate.',help:'Puoi cambiare gli orari di questa macchina. La nuova fascia deve essere libera.',wait:'Attendi il completamento del salvataggio.'},
+ en:{edit:'Edit time',title:'Edit booking time',start:'Start time',end:'End time',save:'Save time',cancel:'Cancel',saving:'Checking availability and saving…',saved:'Booking time updated',error:'Save not confirmed. Check your connection, refresh the calendar and retry.',changed:'This booking was changed or removed. Close this window and reopen it from the refreshed calendar.',denied:'You can only edit your own booking.',invalid:'Enter valid times: the end must be later than the start.',busy:'The calendar changed repeatedly. Please try again shortly.',sync:'The calendar is updated, but some notifications could not be synchronized.',help:'Change the times for this machine. The new time slot must be available.',wait:'Wait for the save to finish.'}
+};
+function BT(key){return (BOOKING_EDIT_TEXT[currentLang]||BOOKING_EDIT_TEXT.it)[key]||key;}
+function bookingOwn(b){return canWritePortal()&&b&&typeof b.user==='string'&&userKey(b.user)===userKey(currentUser);}
+function bookingActorValid(actor){return canWritePortal()&&currentUser===actor;}
+function bookingMonth(date){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new Error(BT('invalid'));
+ const d=new Date(date+'T12:00:00');
+ if(!Number.isFinite(d.getTime())||dateKey(d.getFullYear(),d.getMonth(),d.getDate())!==date)throw new Error(BT('invalid'));
+ return `${d.getFullYear()}-${d.getMonth()}`;
+}
+function bookingValidTimes(start,end){return /^([01]\d|2[0-3]):[0-5]\d$/.test(start)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(end)&&end>start;}
+function bookingIdentity(b,ref){
+ if(!b||!ref)return false;
+ if(ref.reqId)return b.reqId===ref.reqId;
+ return !b.reqId&&b.machine===ref.machine&&b.user===ref.user&&b.timeStart===ref.timeStart&&b.timeEnd===ref.timeEnd&&(b.ts||null)===(ref.ts||null)&&(b.note||'')===(ref.note||'');
+}
+function bookingFind(day,ref){
+ const found=day.map((b,i)=>bookingIdentity(b,ref)?i:-1).filter(i=>i>=0);
+ if(found.length!==1)throw new Error(BT('changed'));
+ const index=found[0],b=day[index];
+ if(b.machine!==ref.machine||b.user!==ref.user||b.timeStart!==ref.timeStart||b.timeEnd!==ref.timeEnd||(b.scheduleVersion||0)!==(ref.scheduleVersion||0))throw new Error(BT('changed'));
+ return {index,booking:b};
+}
+function bookingConflict(day,machine,start,end,exclude=-1){return day.find((b,i)=>i!==exclude&&b&&b.machine===machine&&b.timeStart<end&&b.timeEnd>start);}
+function bookingConflictError(machine,b){return new Error(`${machineName(getMachineByID(machine))}: ${T('conflictMsg')(b.user,b.timeStart,b.timeEnd)}`);}
+async function bookingFetch(path,options={}){
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
+ try{return await fetch(`${FB}/${path}.json`,{cache:'no-store',...options,signal:ctrl.signal});}
+ finally{clearTimeout(timer);}
+}
+async function bookingConditional(path,actor,mutate){
+ for(let attempt=0;attempt<4;attempt++){
+  if(!bookingActorValid(actor))throw new Error(BT('denied'));
+  const r=await bookingFetch(path,{headers:{'X-Firebase-ETag':'true'}});
+  if(!r.ok)throw new Error(BT('error'));
+  const etag=r.headers.get('ETag');if(!etag)throw new Error(BT('error'));
+  const previous=await r.json();
+  const result=mutate(previous);
+  if(result.skip)return result.value;
+  if(!bookingActorValid(actor))throw new Error(BT('denied'));
+  const saved=await bookingFetch(path,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(result.data)});
+  if(saved.status===412)continue;
+  if(!saved.ok)throw new Error(BT('error'));
+  return result.value;
+ }
+ throw new Error(BT('busy'));
+}
+async function bookingUpdateMonth(date,actor,mutate){
+ const ym=bookingMonth(date);
+ return bookingConditional(`bookings/${ym}`,actor,previous=>{
+  const month=previous||{};
+  if(typeof month!=='object'||Array.isArray(month))throw new Error(BT('error'));
+  const day=month[date]||[];
+  if(!Array.isArray(day))throw new Error(BT('error'));
+  const result=mutate(day,month);
+  if(day.length)month[date]=day;else delete month[date];
+  return {data:month,skip:result.skip,value:{...result,month,ym}};
+ });
+}
+async function bookingProjectRecord(path,actor,version,fields,defaults){
+ return bookingConditional(path,actor,previous=>{
+  const old=previous&&typeof previous==='object'?previous:{};
+  if((old.scheduleVersion||0)>version)return {skip:true,value:null};
+  return {data:{...defaults,...old,...fields,scheduleVersion:version},value:null};
+ });
+}
+async function bookingSync(date,b,actor,deleted=false){
+ if(!b.reqId)return true;
+ const version=b.scheduleVersion||0;
+ const req={machine:b.machine,date,timeStart:b.timeStart,timeEnd:b.timeEnd,note:b.note||'',user:b.user,collaborators:b.collaborators||[],ts:b.ts||Date.now(),status:deleted?'deleted':'approved'};
+ const times={timeStart:b.timeStart,timeEnd:b.timeEnd,status:req.status};
+ const jobs=[bookingProjectRecord(`requests/${b.reqId}`,actor,version,times,req)];
+ for(const name of b.collaborators||[]){
+  const status=deleted?{status:'cancelled'}:{};
+  jobs.push(bookingProjectRecord(`collab_notifs/${userKey(name)}/${b.reqId}`,actor,version,{timeStart:b.timeStart,timeEnd:b.timeEnd,...status},{machine:b.machine,machineName:machineName(getMachineByID(b.machine)),date,timeStart:b.timeStart,timeEnd:b.timeEnd,note:b.note||'',requester:b.user,ts:b.ts||Date.now(),status:'pending'}));
+ }
+ const results=await Promise.allSettled(jobs);
+ return results.every(r=>r.status==='fulfilled');
+}
+function bookingApplyMonth(result){
+ if(result.ym===`${viewYear}-${viewMonth}`){bookings=result.month;renderCalView();if(selectedDate)renderDetail(selectedDate);updateStats();}
+}
+function bookingLinkLegacy(b,date){
+ if(b.reqId)return b.reqId;
+ const candidates=Object.entries(allRequests).filter(([,r])=>r.status==='approved'&&r.date===date&&r.machine===b.machine&&r.user===b.user&&r.timeStart===b.timeStart&&r.timeEnd===b.timeEnd);
+ return candidates.length===1?candidates[0][0]:`req_${crypto.randomUUID().replace(/-/g,'')}`;
+}
+function closeBookingTimeEditor(force=false){
+ if(bookingTimeBusy&&!force)return;
+ bookingTimeEdit=null;document.getElementById('booking-time-modal').style.display='none';
+}
+function openBookingTimeEditor(date,b){
+ if(!bookingOwn(b)||bookingTimeBusy)return;
+ bookingTimeEdit={date,original:JSON.parse(JSON.stringify(b)),actor:currentUser};
+ document.getElementById('booking-time-title').textContent=BT('title');
+ document.getElementById('booking-time-info').textContent=`${machineName(getMachineByID(b.machine))} · ${date.split('-').reverse().join('/')}`;
+ document.getElementById('booking-time-help').textContent=BT('help');
+ document.getElementById('booking-time-start-label').textContent=BT('start');
+ document.getElementById('booking-time-end-label').textContent=BT('end');
+ document.getElementById('booking-time-cancel').textContent=BT('cancel');
+ document.getElementById('booking-time-save').textContent=BT('save');
+ document.getElementById('booking-time-start').value=b.timeStart;
+ document.getElementById('booking-time-end').value=b.timeEnd;
+ document.getElementById('booking-time-error').textContent='';
+ document.getElementById('booking-time-modal').style.display='flex';
+ document.getElementById('booking-time-start').focus();
+}
+async function openBookingRequestEditor(reqId){
+ if(!canWritePortal()||bookingTimeBusy)return;
+ const r=allRequests[reqId];if(!r||!bookingOwn(r))return;
+ const actor=currentUser;
+ try{
+  const response=await bookingFetch(`bookings/${bookingMonth(r.date)}`);
+  if(!response.ok)throw new Error(BT('error'));
+  const month=await response.json()||{},day=month[r.date]||[];
+  const matches=day.filter(b=>b.reqId===reqId||(!b.reqId&&b.machine===r.machine&&b.user===r.user&&b.timeStart===r.timeStart&&b.timeEnd===r.timeEnd));
+  if(matches.length!==1)throw new Error(BT('changed'));
+  if(bookingActorValid(actor))openBookingTimeEditor(r.date,matches[0]);
+ }catch(e){showToast(e.message||BT('error'),'error');}
+}
+async function saveBookingTime(){
+ const edit=bookingTimeEdit;if(!edit||bookingTimeBusy||!bookingOwn(edit.original)||!bookingActorValid(edit.actor))return;
+ const start=document.getElementById('booking-time-start').value,end=document.getElementById('booking-time-end').value;
+ const error=document.getElementById('booking-time-error');
+ if(!bookingValidTimes(start,end)){error.textContent=BT('invalid');return;}
+ bookingTimeBusy=true;
+ document.querySelectorAll('#booking-time-modal button,#booking-time-modal input').forEach(el=>el.disabled=true);
+ error.textContent=BT('saving');
+ try{
+  if(!await ensureActiveAccount()||bookingTimeEdit!==edit||!bookingActorValid(edit.actor))throw new Error(BT('denied'));
+  const result=await bookingUpdateMonth(edit.date,edit.actor,day=>{
+   const {index,booking:b}=bookingFind(day,edit.original);
+   if(!bookingOwn(b))throw new Error(BT('denied'));
+   const conflict=bookingConflict(day,b.machine,start,end,index);
+   if(conflict)throw bookingConflictError(b.machine,conflict);
+   const updated={...b,reqId:bookingLinkLegacy(b,edit.date),timeStart:start,timeEnd:end,scheduleVersion:(b.scheduleVersion||0)+1};
+   day[index]=updated;return {booking:updated};
+  });
+  bookingApplyMonth(result);
+  const synced=await bookingSync(edit.date,result.booking,edit.actor);
+  closeBookingTimeEditor(true);
+  await loadRequests();
+  showToast(synced?BT('saved'):BT('sync'),synced?'success':'error');
+ }catch(e){error.textContent=e.message||BT('error');}
+ finally{
+  bookingTimeBusy=false;
+  document.querySelectorAll('#booking-time-modal button,#booking-time-modal input').forEach(el=>el.disabled=false);
+ }
+}
+async function deleteCalendarBooking(date,original){
+ if(!canWritePortal()||!original||(!isAdmin&&!bookingOwn(original)))return;
+ const actor=currentUser;
+ try{
+  if(!await ensureActiveAccount()||!bookingActorValid(actor))return;
+  const result=await bookingUpdateMonth(date,actor,day=>{
+   const {index,booking:b}=bookingFind(day,original);
+   if(!isAdmin&&!bookingOwn(b))throw new Error(BT('denied'));
+   const removed={...b,reqId:bookingLinkLegacy(b,date),scheduleVersion:(b.scheduleVersion||0)+1};
+   day.splice(index,1);return {booking:removed};
+  });
+  bookingApplyMonth(result);
+  const synced=await bookingSync(date,result.booking,actor,true);
+  await loadRequests();showToast(synced?T('bookingDeleted'):BT('sync'),synced?'success':'error');
+ }catch(e){showToast(e.message||BT('error'),'error');}
+}
+async function deleteBookingRequest(reqId){
+ const r=allRequests[reqId];if(!r||!bookingOwn(r))return;
+ try{
+  const response=await bookingFetch(`bookings/${bookingMonth(r.date)}`);
+  if(!response.ok)throw new Error(BT('error'));
+  const month=await response.json()||{},day=month[r.date]||[];
+  const matches=day.filter(b=>b.reqId===reqId||(!b.reqId&&b.machine===r.machine&&b.user===r.user&&b.timeStart===r.timeStart&&b.timeEnd===r.timeEnd));
+  if(matches.length!==1)throw new Error(BT('changed'));
+  await deleteCalendarBooking(r.date,matches[0]);
+ }catch(e){showToast(e.message||BT('error'),'error');}
+}
+async function createCalendarBookings(){
+ if(bookingCreateBusy||!canWritePortal())return;
+ const machines=getSelectedMachines(),date=document.getElementById('f-date').value;
+ const timeStart=document.getElementById('f-time-start').value,timeEnd=document.getElementById('f-time-end').value,note=document.getElementById('f-note').value.trim();
+ if(!machines.length){showToast(currentLang==='en'?'Select at least one machine':'Seleziona almeno un macchinario','error');return;}
+ if(!date){showToast(T('selectDate'));return;}
+ if(!bookingValidTimes(timeStart,timeEnd)){document.getElementById('time-error').style.display='block';return;}
+ document.getElementById('time-error').style.display='none';
+ const actor=currentUser;
+ bookingCreateBusy=true;document.getElementById('modal-save').disabled=true;
+ try{
+  if(!await ensureActiveAccount()||!bookingActorValid(actor))return;
+  const collaborators=getSelectedCollaborators();
+  const created=machines.map(machine=>({machine,timeStart,timeEnd,note,user:actor,collaborators,reqId:`req_${crypto.randomUUID().replace(/-/g,'')}`,ts:Date.now(),scheduleVersion:1}));
+  const result=await bookingUpdateMonth(date,actor,day=>{
+   for(const b of created){const conflict=bookingConflict(day,b.machine,timeStart,timeEnd);if(conflict)throw bookingConflictError(b.machine,conflict);}
+   day.push(...created);return {created};
+  });
+  bookingApplyMonth(result);
+  const synced=(await Promise.all(created.map(b=>bookingSync(date,b,actor)))).every(Boolean);
+  await loadRequests();
+  document.getElementById('modal').style.display='none';
+  showToast(synced?T('bookingConfirmed'):BT('sync'),synced?'success':'error');
+  if(bookingActorValid(actor))showCredsModal(machines);
+ }catch(e){showToast(e.message||BT('error'),'error');}
+ finally{bookingCreateBusy=false;document.getElementById('modal-save').disabled=false;}
+}
+document.getElementById('booking-time-form').addEventListener('submit',e=>{e.preventDefault();saveBookingTime();});
+document.getElementById('booking-time-cancel').onclick=()=>closeBookingTimeEditor();
+document.getElementById('booking-time-close').onclick=()=>closeBookingTimeEditor();
+document.getElementById('booking-time-modal').addEventListener('click',e=>{if(e.target.id==='booking-time-modal')closeBookingTimeEditor();});
+window.addEventListener('beforeunload',e=>{if(bookingTimeBusy||bookingCreateBusy){e.preventDefault();e.returnValue='';}});
+
 
 // FIREBASE
 async function fbGet(path){
@@ -1050,6 +1290,7 @@ function renderDetail(key){
     const timeStr=`${b.timeStart} – ${b.timeEnd}`;
     const overlap=items.some((o,j)=>j!==i&&o.machine===b.machine&&o.timeStart<b.timeEnd&&o.timeEnd>b.timeStart);
     const canDel=canWritePortal()&&(isAdmin||(b.user&&b.user.trim().toLowerCase()===currentUser.trim().toLowerCase()));
+    const editBtn=bookingOwn(b)?`<button class="btn btn-ghost booking-edit-btn" data-key="${key}" data-idx="${i}">${BT('edit')}</button>`:'';
     const delBtn=canDel?`<button class="booking-del" data-key="${key}" data-idx="${i}" title="Elimina">&#10005;</button>`:'';
     return `<div class="booking-item">
       <div class="booking-color ${colorClass(machine.color)}"></div>
@@ -1072,20 +1313,15 @@ function renderDetail(key){
         })()}
         <span class="status-badge status-approved">Approvata</span>
       </div>
-      ${delBtn}
+      <div class="booking-item-actions">${editBtn}${delBtn}</div>
     </div>`;
   }).join('');
 
+  list.querySelectorAll('.booking-edit-btn').forEach(btn=>{
+    btn.addEventListener('click',()=>openBookingTimeEditor(key,items[Number(btn.dataset.idx)]));
+  });
   list.querySelectorAll('.booking-del').forEach(btn=>{
-    btn.addEventListener('click',async()=>{
-      if(!canWritePortal())return;
-      const k=btn.dataset.key;const idx=parseInt(btn.dataset.idx);
-      if(!bookings[k]){showToast(T('errorReload'),'error');return;}
-      bookings[k].splice(idx,1);
-      if(bookings[k].length===0)delete bookings[k];
-      await fbSet(`bookings/${viewYear}-${viewMonth}`,bookings);
-      renderCal();renderDetail(k);updateStats();showToast(T('bookingDeleted'));
-    });
+    btn.addEventListener('click',()=>deleteCalendarBooking(key,items[Number(btn.dataset.idx)]));
   });
   list.querySelectorAll('.req-cancel').forEach(btn=>{
     btn.addEventListener('click',async()=>{
@@ -1154,7 +1390,7 @@ function renderMyRequests(){
   const mine=Object.entries(allRequests)
     .filter(([,r])=>r.user===currentUser&&r.status==='approved')
     .sort((a,b)=>b[1].ts-a[1].ts);
-  const collabInvites=Object.entries(allCollabNotifs).sort((a,b)=>b[1].ts-a[1].ts);
+  const collabInvites=Object.entries(allCollabNotifs).filter(([,n])=>n.status!=='cancelled'&&n.status!=='deleted').sort((a,b)=>b[1].ts-a[1].ts);
 
   if(mine.length===0&&collabInvites.length===0){
     list.innerHTML=`<div class="notif-empty">
@@ -1223,8 +1459,9 @@ function renderMyRequests(){
       </div>
       ${r.note?`<div class="notif-note">"${r.note}"</div>`:''}
       ${collabLine}
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px">
         <div style="font-size:12px;color:#16a05a;padding:6px 10px;background:#e8faf2;border-radius:7px">✓ Visibile nel calendario</div>
+        <button class="btn btn-ghost booking-edit-request" data-id="${id}">${BT('edit')}</button>
         <button class="btn btn-reject bk-delete-btn" style="font-size:11px;padding:4px 10px;margin-left:8px" data-id="${id}" data-date="${r.date}" data-user="${r.user}" data-machine="${r.machine}" data-start="${r.timeStart}" data-end="${r.timeEnd}">Elimina</button>
       </div>
     </div>`;
@@ -1264,24 +1501,11 @@ function renderMyRequests(){
     });
   });
 
-  // Delete approved booking
+  list.querySelectorAll('.booking-edit-request').forEach(btn=>{
+    btn.addEventListener('click',()=>openBookingRequestEditor(btn.dataset.id));
+  });
   list.querySelectorAll('.bk-delete-btn').forEach(btn=>{
-    btn.addEventListener('click',async()=>{
-      if(!canWritePortal())return;
-      const id=btn.dataset.id;const r=allRequests[id];
-      const d=new Date(r.date+'T12:00:00');
-      const ym=`${d.getFullYear()}-${d.getMonth()}`;
-      const bkData=await fbGet(`bookings/${ym}`)||{};
-      if(bkData[r.date]){
-        bkData[r.date]=bkData[r.date].filter(b=>!(b.user===r.user&&b.machine===r.machine&&b.timeStart===r.timeStart&&b.timeEnd===r.timeEnd));
-        if(bkData[r.date].length===0)delete bkData[r.date];
-        await fbSet(`bookings/${ym}`,bkData);
-      }
-      await fbPatch(`requests/${id}`,{status:'deleted'});
-      allRequests[id].status='deleted';
-      if(d.getFullYear()===viewYear&&d.getMonth()===viewMonth)await loadBookings();
-      renderMyRequests();showToast(T('bookingDeleted'));
-    });
+    btn.addEventListener('click',()=>deleteBookingRequest(btn.dataset.id));
   });
 
 }
@@ -1648,59 +1872,7 @@ function showCredsModal(machineIds){
   }).join('');
   document.getElementById('creds-modal').style.display='flex';
 }
-document.getElementById('modal-save').addEventListener('click',async()=>{
-  if(!await ensureActiveAccount())return;
-  const machines=getSelectedMachines();
-  const date=document.getElementById('f-date').value;
-  const timeStart=document.getElementById('f-time-start').value;
-  const timeEnd=document.getElementById('f-time-end').value;
-  const note=document.getElementById('f-note').value.trim();
-  if(machines.length===0){showToast(currentLang==='en'?'Select at least one machine':'Seleziona almeno un macchinario','error');return;}
-  if(!date){showToast(T('selectDate'));return;}
-  if(!timeStart||!timeEnd){showToast(T('enterTime'));return;}
-  if(timeEnd<=timeStart){document.getElementById('time-error').style.display='block';return;}
-  document.getElementById('time-error').style.display='none';
-
-  const collaborators=getSelectedCollaborators();
-  const ym=`${new Date(date+'T12:00:00').getFullYear()}-${new Date(date+'T12:00:00').getMonth()}`;
-
-  // Verifica conflitti su Firebase (dati freschi)
-  const bkData=await fbGet(`bookings/${ym}`)||{};
-  const dayBk=bkData[date]||[];
-  if(!bkData[date])bkData[date]=[];
-
-  // Controlla conflitti per ogni macchina selezionata
-  for(const machine of machines){
-    const conflict=dayBk.find(b=>b.machine===machine&&b.timeStart<timeEnd&&b.timeEnd>timeStart);
-    if(conflict){
-      showToast(`${machineName(getMachineByID(machine))} ${T('conflictMsg')(conflict.user,conflict.timeStart,conflict.timeEnd)}`,'error');
-      return;
-    }
-  }
-
-  // Nessun conflitto → prenota tutte le macchine selezionate
-  const bookedReqIds=[];
-  for(const machine of machines){
-    const reqId=`req_${Date.now()}_${Math.random().toString(36).substr(2,6)}`;
-    bookedReqIds.push(reqId);
-    bkData[date].push({machine,timeStart,timeEnd,note,user:currentUser,collaborators,reqId,ts:Date.now()});
-    const req={machine,date,timeStart,timeEnd,note,user:currentUser,collaborators,ts:Date.now(),status:'approved'};
-    await fbPatch('requests',{[reqId]:req});
-    allRequests[reqId]=req;
-    if(collaborators&&collaborators.length>0)await writeCollabNotifs(reqId,req);
-  }
-  await fbSet(`bookings/${ym}`,bkData);
-
-  // Aggiorna calendario
-  const d=new Date(date+'T12:00:00');
-  if(d.getFullYear()===viewYear&&d.getMonth()===viewMonth)await loadBookings();
-  selectedDate=date;renderCal();if(selectedDate)renderDetail(selectedDate);
-  showToast(T('bookingConfirmed'),'success');
-  document.getElementById('modal').style.display='none';
-
-  // Mostra banner credenziali se necessario
-  showCredsModal(machines);
-});
+document.getElementById('modal-save').addEventListener('click',createCalendarBookings);
 
 document.getElementById('new-btn').addEventListener('click',()=>{
   if(isStudent())return;
@@ -2435,6 +2607,7 @@ if(_fpwd)_fpwd.addEventListener('keydown',e=>{if(e.key==='Enter')document.getEle
 if(_fconf)_fconf.addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('user-save').click();});
 
 function setUser(name,admin){
+  closeBookingTimeEditor(true);
   currentUser=name;isAdmin=!!admin&&!isStudent();admin=isAdmin;
   guideDraft=null;resetGuideSession();
   currentSection='calendario';
@@ -2465,6 +2638,7 @@ function setUser(name,admin){
 
 document.getElementById('change-user-btn').addEventListener('click',()=>{
   currentUser=null;isAdmin=false;
+  closeBookingTimeEditor(true);
   applyStudentAccess();
   resetGuideSession();
   localStorage.removeItem('session_user');

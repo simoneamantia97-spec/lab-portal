@@ -397,6 +397,13 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
 
 .guide-subheading{font-size:14px;color:var(--text-dark);margin:22px 0 12px}
 .guide-cautions{border-left:4px solid var(--amber)}
+.student-only{display:none}
+.student-mode .student-only{display:flex}
+.student-mode .sidebar .nav-item:not([data-section="calendario"]):not([data-section="attrezzature"]),
+.student-mode .mobile-nav-item[data-section]:not([data-section="calendario"]):not([data-section="attrezzature"]),
+.student-mode #new-btn,.student-mode .booking-del,.student-mode .bk-delete-btn,.student-mode .req-cancel{display:none!important}
+.student-access-note{flex-shrink:0;margin:14px 28px 0;padding:10px 14px;background:#eaf2ff;border:1px solid #c8dbff;border-radius:8px;font-size:12px;color:#24509a}
+@media(max-width:768px){.student-access-note{margin:12px 14px 0}}
 </style>
 </head>
 <body>
@@ -469,6 +476,7 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
     </div>
   </div>
 
+  <p class="student-only student-access-note" id="student-access-note"></p>
   <div class="content">
 
     <!-- SEZIONE CALENDARIO -->
@@ -659,6 +667,7 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
         <option value="Sangam Sangral">Sangam Sangral</option>
         <option value="Maria Gloria Trapani">Maria Gloria Trapani</option>
         <option value="Manuela Caspio">Manuela Caspio</option>
+        <option value="STUDENTI">STUDENTI</option>
         <option value="AMMINISTRATORE">Amministratore</option>
         <option value="__nuovo__" id="opt-new-user">— Nuovo utente —</option>
       </select>
@@ -723,6 +732,8 @@ html{background:var(--sidebar-bg)}body{font-family:'IBM Plex Sans',sans-serif;di
 <script>
 const FB='https://lab-tm-18995-default-rtdb.europe-west1.firebasedatabase.app';
 const ADMIN_USER='AMMINISTRATORE';
+const STUDENT_USER='STUDENTI';
+const STUDENT_PASS='STUDENTI';
 const ADMIN_PASS='LAB-TM';
 
 const MACHINE_GROUPS=[
@@ -763,6 +774,23 @@ let allCollabNotifs={}; // collab invitations for current user
 let currentUser=null;
 let isAdmin=false;
 let currentSection='calendario';
+function isStudent(){return typeof currentUser==='string'&&currentUser.trim().toUpperCase()===STUDENT_USER;}
+function canWritePortal(){return !!currentUser&&!isStudent();}
+function canOpenSection(section){return !isStudent()||['calendario','attrezzature'].includes(section);}
+function applyStudentAccess(){
+ const student=isStudent();
+ document.body.classList.toggle('student-mode',student);
+ document.getElementById('student-access-note').textContent=currentLang==='en'?'STUDENTI account · view only':'Account STUDENTI · sola consultazione';
+ document.getElementById('student-logout-label').textContent=T('btnLogout');
+ document.getElementById('new-btn').style.display=canWritePortal()&&currentSection==='calendario'?'block':'none';
+ if(student){
+  document.getElementById('modal').style.display='none';
+  document.getElementById('creds-modal').style.display='none';
+  document.getElementById('user-notif-count').style.display='none';
+  document.getElementById('mn-badge').style.display='none';
+ }
+}
+
 
 function dateKey(y,m,d){return `${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`}
 function today(){const n=new Date();return dateKey(n.getFullYear(),n.getMonth(),n.getDate())}
@@ -776,9 +804,11 @@ async function fbGet(path){
   try{const r=await fetch(`${FB}/${path}.json`);return await r.json();}catch{return null;}
 }
 async function fbSet(path,data){
+  if(isStudent())throw new Error('Student account is read-only');
   try{await fetch(`${FB}/${path}.json`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){console.error(e);}
 }
 async function fbPatch(path,data){
+  if(isStudent())throw new Error('Student account is read-only');
   try{await fetch(`${FB}/${path}.json`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){console.error(e);}
 }
 
@@ -792,6 +822,7 @@ async function loadBookings(){
 }
 
 async function loadRequests(){
+  if(isStudent()){allRequests={};allCollabNotifs={};return;}
   const prevRequests={...allRequests};
   const data=await fbGet('requests');
   allRequests=data||{};
@@ -1018,7 +1049,7 @@ function renderDetail(key){
     const machine=getMachineByID(b.machine);
     const timeStr=`${b.timeStart} – ${b.timeEnd}`;
     const overlap=items.some((o,j)=>j!==i&&o.machine===b.machine&&o.timeStart<b.timeEnd&&o.timeEnd>b.timeStart);
-    const canDel=isAdmin||(currentUser&&b.user&&b.user.trim().toLowerCase()===currentUser.trim().toLowerCase());
+    const canDel=canWritePortal()&&(isAdmin||(b.user&&b.user.trim().toLowerCase()===currentUser.trim().toLowerCase()));
     const delBtn=canDel?`<button class="booking-del" data-key="${key}" data-idx="${i}" title="Elimina">&#10005;</button>`:'';
     return `<div class="booking-item">
       <div class="booking-color ${colorClass(machine.color)}"></div>
@@ -1047,6 +1078,7 @@ function renderDetail(key){
 
   list.querySelectorAll('.booking-del').forEach(btn=>{
     btn.addEventListener('click',async()=>{
+      if(!canWritePortal())return;
       const k=btn.dataset.key;const idx=parseInt(btn.dataset.idx);
       if(!bookings[k]){showToast(T('errorReload'),'error');return;}
       bookings[k].splice(idx,1);
@@ -1057,6 +1089,7 @@ function renderDetail(key){
   });
   list.querySelectorAll('.req-cancel').forEach(btn=>{
     btn.addEventListener('click',async()=>{
+      if(!canWritePortal())return;
       const id=btn.dataset.id;
       await fbPatch(`requests/${id}`,{status:'cancelled'});
       delete allRequests[id];
@@ -1116,6 +1149,7 @@ function populateMachineSelect(){
 
 // LE MIE RICHIESTE (utenti normali)
 function renderMyRequests(){
+  if(isStudent())return;
   const list=document.getElementById('mie-richieste-list');
   const mine=Object.entries(allRequests)
     .filter(([,r])=>r.user===currentUser&&r.status==='approved')
@@ -1233,6 +1267,7 @@ function renderMyRequests(){
   // Delete approved booking
   list.querySelectorAll('.bk-delete-btn').forEach(btn=>{
     btn.addEventListener('click',async()=>{
+      if(!canWritePortal())return;
       const id=btn.dataset.id;const r=allRequests[id];
       const d=new Date(r.date+'T12:00:00');
       const ym=`${d.getFullYear()}-${d.getMonth()}`;
@@ -1274,6 +1309,7 @@ let pieChartInstances=[];
 let barChartInstance=null;
 
 async function renderStats(){
+  if(isStudent())return;
   // Collect all bookings across all months from Firebase
   const container=document.getElementById('stats-pie-container');
   container.innerHTML='<div style="color:var(--text-gray);font-size:13px;padding:8px">Caricamento dati...</div>';
@@ -1418,6 +1454,7 @@ document.addEventListener('click',async e=>{
 
 let allIssues={};
 async function loadIssues(){
+  if(isStudent())return;
   const data=await fbGet('issues');
   allIssues=data||{};
   updateIssuesBadge();
@@ -1430,6 +1467,7 @@ function updateIssuesBadge(){
 }
 
 function renderIssues(){
+  if(isStudent())return;
   const list=document.getElementById('issues-list');
   const entries=Object.entries(allIssues).filter(([,i])=>i.status==='open'||i.status==='resolved').sort((a,b)=>a[1].ts-b[1].ts);
   if(entries.length===0){
@@ -1551,6 +1589,7 @@ document.querySelectorAll('.nav-item[data-section]').forEach(item=>{
   item.addEventListener('click',()=>{
     if(item.classList.contains('disabled'))return;
     const sec=item.dataset.section;
+    if(!canOpenSection(sec))return;
     currentSection=sec;
     document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
     item.classList.add('active');
@@ -1564,7 +1603,7 @@ document.querySelectorAll('.nav-item[data-section]').forEach(item=>{
     else if(sec==='segnala'){document.getElementById('new-btn').style.display='none';}
     else if(sec==='statistiche'){renderStats();document.getElementById('new-btn').style.display='none';}
     else if(sec==='attrezzature'){renderMachineCards();document.getElementById('new-btn').style.display='none';}
-    else{document.getElementById('new-btn').style.display='block';}
+    else{document.getElementById('new-btn').style.display=canWritePortal()?'block':'none';}
   });
 });
 
@@ -1595,6 +1634,7 @@ function uncheckMachine(id){
   if(cb){cb.checked=false;updateMachineChips();}
 }
 function showCredsModal(machineIds){
+  if(!canWritePortal())return;
   const hasCreds=machineIds.filter(id=>MACHINE_CREDENTIALS[id]);
   if(hasCreds.length===0)return;
   document.getElementById('creds-list').innerHTML=hasCreds.map(id=>{
@@ -1663,6 +1703,7 @@ document.getElementById('modal-save').addEventListener('click',async()=>{
 });
 
 document.getElementById('new-btn').addEventListener('click',()=>{
+  if(isStudent())return;
   if(!currentUser){showUserModal();return;}
   document.getElementById('modal').style.display='flex';
   document.getElementById('f-date').value=selectedDate||today();
@@ -2142,6 +2183,7 @@ function applyLang(){
   if(currentSection==='segnalazioni')renderIssues();
   if(currentSection==='utenti')renderUsers();
   if(currentSection==='attrezzature'&&!guideDraft){if(guideViewId)renderMachineDetail(guideViewId);else renderMachineCards();}
+  applyStudentAccess();
 }
 
 function toggleLang(){
@@ -2169,7 +2211,7 @@ function getActiveUsers(){
   [...ALL_USERS,...Object.values(dynamicUsers)].forEach(name=>{
     if(typeof name!=='string'||!name.trim())return;
     const key=userKey(name);
-    if(key!==userKey(ADMIN_USER)&&name!=='__nuovo__'&&!deletedUsers[key])byKey.set(key,name);
+    if(key!==userKey(ADMIN_USER)&&key!==userKey(STUDENT_USER)&&name!=='__nuovo__'&&!deletedUsers[key])byKey.set(key,name);
   });
   return [...byKey.values()].sort((a,b)=>a.localeCompare(b,currentLang));
 }
@@ -2184,7 +2226,7 @@ function syncUserChoices(){
   const sel=document.getElementById('f-username');
   const previous=sel.value;
   Array.from(sel.options).forEach(opt=>{
-    if(opt.value&&opt.value!==ADMIN_USER&&opt.value!=='__nuovo__')opt.remove();
+    if(opt.value&&opt.value!==ADMIN_USER&&opt.value!==STUDENT_USER&&opt.value!=='__nuovo__')opt.remove();
   });
   const adminOpt=Array.from(sel.options).find(opt=>opt.value===ADMIN_USER);
   getActiveUsers().forEach(name=>{
@@ -2200,20 +2242,20 @@ async function loadDynamicUsers(){
   const [users,deleted]=await Promise.all([readAccountData('users'),readAccountData('deleted_users')]);
   dynamicUsers=users;deletedUsers=deleted;
   syncUserChoices();
-  if(currentUser&&!isAdmin&&deletedUsers[userKey(currentUser)]){
+  if(currentUser&&!isAdmin&&!isStudent()&&deletedUsers[userKey(currentUser)]){
     document.getElementById('change-user-btn').click();
     showError(T('accountUnavailable'));
   }
 }
 async function ensureActiveAccount(){
-  if(!currentUser)return false;
+  if(!canWritePortal())return false;
   try{await loadDynamicUsers();}
   catch(e){showToast(T('usersLoadError'),'error');return false;}
-  return !!currentUser;
+  return canWritePortal();
 }
 async function deleteUserAccount(name){
   const key=userKey(name);
-  if(!isAdmin||key===userKey(ADMIN_USER)||!getActiveUsers().some(n=>userKey(n)===key)){
+  if(!isAdmin||key===userKey(ADMIN_USER)||key===userKey(STUDENT_USER)||!getActiveUsers().some(n=>userKey(n)===key)){
     throw new Error('Account deletion unavailable');
   }
   // One atomic update: either every account change succeeds or none does.
@@ -2285,6 +2327,13 @@ document.getElementById('f-username').addEventListener('change',async()=>{
     document.getElementById('user-save').textContent=T('btnLogin');
     return;
   }
+  if(name===STUDENT_USER){
+    document.getElementById('user-pwd-field').style.display='block';
+    document.getElementById('login-sub').textContent=T('subEnterPwd');
+    document.getElementById('user-save').textContent=T('btnLogin');
+    document.getElementById('f-password').value='';
+    return;
+  }
   const pwKey=name.replace(/\s+/g,'_').toLowerCase();
   if(userPasswords[pwKey]){
     document.getElementById('user-pwd-field').style.display='block';
@@ -2300,6 +2349,13 @@ document.getElementById('f-username').addEventListener('change',async()=>{
 document.getElementById('user-save').addEventListener('click',async()=>{
   const name=document.getElementById('f-username').value.trim();
   if(!name){showError(T('errSelectName'));return;}
+  if(name===STUDENT_USER){
+    if(document.getElementById('f-password').value!==STUDENT_PASS){showError(T('errWrongPwd'));return;}
+    setUser(STUDENT_USER,false);
+    document.getElementById('f-password').value='';
+    document.getElementById('user-modal').style.display='none';
+    return;
+  }
   try{await loadDynamicUsers();userPasswords=await readAccountData('passwords');}
   catch(e){showError(T('usersLoadError'));return;}
   if(name!=='__nuovo__'&&deletedUsers[userKey(name)]){showError(T('accountUnavailable'));return;}
@@ -2317,7 +2373,7 @@ document.getElementById('user-save').addEventListener('click',async()=>{
     const fullName=`${nome} ${cognome}`;
     const pwKey=fullName.replace(/\s+/g,'_').toLowerCase();
     if(deletedUsers[pwKey]){showError(T('accountUnavailable'));return;}
-    if(pwKey===userKey(ADMIN_USER)||/[.#$\[\]\/]/.test(pwKey)){showError(T('errUserExists'));return;}
+    if(pwKey===userKey(ADMIN_USER)||pwKey===userKey(STUDENT_USER)||/[.#$\[\]\/]/.test(pwKey)){showError(T('errUserExists'));return;}
     if(userPasswords[pwKey]){showError(T('errUserExists'));return;}
     // Save user in Firebase: passwords + users list
     const hash=await sha256(pwd);
@@ -2379,7 +2435,15 @@ if(_fpwd)_fpwd.addEventListener('keydown',e=>{if(e.key==='Enter')document.getEle
 if(_fconf)_fconf.addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('user-save').click();});
 
 function setUser(name,admin){
-  currentUser=name;isAdmin=admin;
+  currentUser=name;isAdmin=!!admin&&!isStudent();admin=isAdmin;
+  guideDraft=null;resetGuideSession();
+  currentSection='calendario';
+  document.querySelectorAll('.section').forEach(el=>el.classList.toggle('active',el.id==='section-calendario'));
+  document.querySelectorAll('.nav-item[data-section],.mobile-nav-item[data-section]').forEach(el=>el.classList.toggle('active',el.dataset.section==='calendario'));
+  document.getElementById('topbar-title').textContent=T('titleCalendar');
+  document.getElementById('modal').style.display='none';
+  document.getElementById('creds-modal').style.display='none';
+  applyStudentAccess();
   // Persisti sessione
   localStorage.setItem('session_user',name);
   localStorage.setItem('session_admin',admin?'1':'0');
@@ -2401,6 +2465,7 @@ function setUser(name,admin){
 
 document.getElementById('change-user-btn').addEventListener('click',()=>{
   currentUser=null;isAdmin=false;
+  applyStudentAccess();
   resetGuideSession();
   localStorage.removeItem('session_user');
   localStorage.removeItem('session_admin');
@@ -2659,6 +2724,7 @@ function guideText(value){return escapeUserText(value==null?'':value);}
 function guideFileSize(size){return Number.isFinite(size)?(size<1024*1024?Math.max(1,Math.round(size/1024))+' KB':(size/1024/1024).toFixed(2)+' MB'):'';}
 function guideError(message){const e=new Error(message);e.guideMessage=true;return e;}
 async function guideRequest(path,options={}){
+ if(isStudent()&&!['GET','HEAD'].includes((options.method||'GET').toUpperCase()))throw new Error('Student account is read-only');
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),60000);
  try{
@@ -3062,7 +3128,7 @@ loadPasswords().then(()=>loadDynamicUsers()).then(()=>{
   applyLang();
   const savedUser=localStorage.getItem('session_user');
   const savedAdmin=localStorage.getItem('session_admin')==='1';
-  if(savedUser&&(savedUser===ADMIN_USER||!deletedUsers[userKey(savedUser)])){
+  if(savedUser&&(savedUser===ADMIN_USER||savedUser===STUDENT_USER||!deletedUsers[userKey(savedUser)])){
     setUser(savedUser,savedAdmin);
     // Non mostrare il modal — sessione ripristinata silenziosamente
   }else{
@@ -3071,7 +3137,7 @@ loadPasswords().then(()=>loadDynamicUsers()).then(()=>{
     if(savedUser)showError(T('accountUnavailable'));
   }
 }).catch(()=>{applyLang();showUserModal();showError(T('usersLoadError'));});
-setInterval(loadRequests,30000);
+setInterval(()=>{if(isStudent())loadBookings();else loadRequests();},30000);
 setInterval(()=>{loadDynamicUsers().catch(()=>{});},30000);
 
 // ─── PWA SERVICE WORKER ───────────────────────────────────────────────────
@@ -3108,6 +3174,7 @@ if(isPWA()){
 // ─── MOBILE BOTTOM NAV ───────────────────────────────────────────────────
 // ─── MOBILE NAV ──────────────────────────────────────────────────────────
 function mobileNav(sec){
+  if(!canOpenSection(sec))return;
   if(!currentUser){showUserModal();return;}
   // Switch section (same logic as sidebar click handler)
   currentSection=sec;
@@ -3129,7 +3196,7 @@ function mobileNav(sec){
   document.getElementById('topbar-title').textContent=titles[sec]||sec;
   // Show/hide new button
   const noNew=['segnalazioni','mie-richieste','utenti','segnala','statistiche','attrezzature','notifiche','linee-guida'];
-  document.getElementById('new-btn').style.display=noNew.includes(sec)?'none':'block';
+  document.getElementById('new-btn').style.display=!canWritePortal()||noNew.includes(sec)?'none':'block';
   // Render section
   if(sec==='segnalazioni')renderIssues();
   else if(sec==='mie-richieste'||sec==='notifiche')renderMyRequests();
@@ -3177,6 +3244,9 @@ function mobileNav(sec){
   <div class="mobile-nav-item" data-section="segnala" onclick="mobileNav('segnala')">
     <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
     <span id="mn-segnala">Segnala</span>
+  </div>
+  <div class="mobile-nav-item student-only" onclick="document.getElementById('change-user-btn').click()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
+    <span aria-hidden="true" style="font-size:21px">↪</span><span id="student-logout-label">Esci</span>
   </div>
 </nav>
 
